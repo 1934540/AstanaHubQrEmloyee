@@ -1,13 +1,3 @@
-function mapSchedule(row) {
-  return {
-    day: row.day,
-    subject: row.subject,
-    startTime: String(row.start_time || "").slice(0, 5),
-    endTime: String(row.end_time || "").slice(0, 5),
-    group: row.group_name || ""
-  };
-}
-
 function mapEmployee(row) {
   return {
     id: row.public_id,
@@ -16,13 +6,12 @@ function mapEmployee(row) {
     role: row.role,
     organization: row.organization,
     department: row.department || "",
-    studentGroup: row.student_group || "",
+    studentGroup: "",
     username: row.username,
     password: row.password || "",
     avatar: row.avatar || "",
     isVip: Boolean(row.is_vip),
-    isActive: row.is_active !== false,
-    schedules: Array.isArray(row.schedules) ? row.schedules.map(mapSchedule) : []
+    isActive: row.is_active !== false
   };
 }
 
@@ -44,8 +33,25 @@ function mapLog(row) {
   };
 }
 
+function mapHub(row) {
+  return {
+    id: row.id,
+    uid: row.uid,
+    slug: row.slug,
+    name: row.name,
+    city: row.city || "",
+    latitude: row.latitude === null ? null : Number(row.latitude),
+    longitude: row.longitude === null ? null : Number(row.longitude),
+    geofence_radius: row.geofence_radius,
+    geofence_enabled: Boolean(row.geofence_enabled),
+    is_active: row.is_active !== false,
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  };
+}
+
 module.exports = {
   mapEmployee,
   mapLog,
-  mapSchedule
+  mapHub
 };

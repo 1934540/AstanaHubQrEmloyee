@@ -1,4 +1,4 @@
-// Core JS controller for BolashaqQR Attendance System
+// Core JS controller for KzoHubQR Attendance System
 
 // --- STATE VARIABLES ---
 let employees = [];
@@ -6,11 +6,11 @@ let logs = [];
 let settings = {};
 let currentViewMode = "terminal"; // terminal | employee | admin
 let currentAdminTab = "dashboard"; // dashboard | employees | logs | settings
-let currentEmployeeTab = "scan"; // scan | schedule | duty | attendance
+let currentEmployeeTab = "scan"; // scan | attendance
 let adminLoggedIn = false;
 let adminAccessRole = null; // admin | owner
-let currentAdminOrganization = null; // university | pedcollege | medcollege
-const EMPLOYEE_SESSION_STORAGE_KEY = "bolashaq_current_employee";
+let currentAdminOrganization = null; // hub slug
+const EMPLOYEE_SESSION_STORAGE_KEY = "kzohub_current_employee";
 let currentEmployeeId = sessionStorage.getItem(EMPLOYEE_SESSION_STORAGE_KEY) || null;
 let mockTime = {
   date: "2026-06-01",
@@ -29,6 +29,10 @@ let terminalQrcodeScanner = null;
 let terminalScannerProcessing = false;
 let qrRefreshTimer = null;
 let activeQrModalEmployeeId = null;
+let lastScanLocation = null;
+let hubLocationMap = null;
+let hubLocationMarker = null;
+let hubLocationCircle = null;
 
 // Chart.js instance
 let attendanceChart = null;
@@ -36,40 +40,87 @@ let attendanceChart = null;
 const QR_REFRESH_MS = 30000;
 const QR_SLOT_TOLERANCE = 4;
 const API_TIMEOUT_MS = 5000;
-const SETTINGS_VERSION = 2;
+const SETTINGS_VERSION = 3;
 const DEFAULT_GEOFENCE_ENABLED = false;
 
 const EMPLOYEE_EXCEL_HEADERS = [
   "ФИО",
   "Роль",
-  "Организация",
-  "Департамент",
+  "Региональный хаб",
+  "Отдел / должность",
   "Логин",
   "Пароль",
   "Фото URL",
   "VIP"
 ];
 
-const ORGANIZATIONS = {
-  university: "Университет",
-  pedcollege: "Педколледж",
-  medcollege: "Медколледж"
-};
+const DEFAULT_REGIONAL_HUBS = [
+  {
+    slug: "kyzylorda",
+    name: "Kyzylorda Hub",
+    city: "Kyzylorda",
+    latitude: 44.8488,
+    longitude: 65.4823,
+    radius: 150,
+    geofenceEnabled: DEFAULT_GEOFENCE_ENABLED
+  }
+];
+
+function slugifyHub(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+}
+
+function normalizeHubList(hubs) {
+  const source = Array.isArray(hubs) && hubs.length ? hubs : DEFAULT_REGIONAL_HUBS;
+  const bySlug = new Map();
+
+  [...DEFAULT_REGIONAL_HUBS, ...source].forEach(hub => {
+    const name = String(hub.name || hub.title || "").trim();
+    const slug = slugifyHub(hub.slug || hub.code || name);
+    if (!slug || !name) return;
+    const base = DEFAULT_REGIONAL_HUBS.find(item => item.slug === slug) || {};
+    bySlug.set(slug, {
+      id: hub.id ?? hub.hubId ?? base.id,
+      slug,
+      name,
+      city: String(hub.city || base.city || "").trim(),
+      latitude: Number.isFinite(Number(hub.latitude)) ? Number(hub.latitude) : (base.latitude ?? 44.8488),
+      longitude: Number.isFinite(Number(hub.longitude)) ? Number(hub.longitude) : (base.longitude ?? 65.4823),
+      radius: Number.isFinite(Number(hub.radius)) ? Number(hub.radius) : (base.radius ?? 150),
+      geofenceEnabled: hub.geofenceEnabled ?? base.geofenceEnabled ?? DEFAULT_GEOFENCE_ENABLED
+    });
+  });
+
+  return Array.from(bySlug.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function getRegionalHubs() {
+  return normalizeHubList(settings.hubs);
+}
+
+function getOrganizationEntries() {
+  return getRegionalHubs().map(hub => [hub.slug, hub.name]);
+}
 
 function getDefaultAdminAccounts() {
-  return [
-    { organization: "university", username: "univer", password: "univer1" },
-    { organization: "pedcollege", username: "ped", password: "ped1" },
-    { organization: "medcollege", username: "med", password: "med1" }
-  ];
+  return getRegionalHubs().map(hub => ({
+    organization: hub.slug,
+    username: `${hub.slug}-director`,
+    password: `${hub.slug}123`
+  }));
 }
 
 function getOrganizationByAdminLogin(login) {
   const normalizedLogin = String(login || "").trim().toLowerCase();
-  if (normalizedLogin === "univer") return "university";
-  if (normalizedLogin === "ped") return "pedcollege";
-  if (normalizedLogin === "med") return "medcollege";
-  return null;
+  const account = (settings.adminAccounts || getDefaultAdminAccounts()).find(item =>
+    String(item.username || "").trim().toLowerCase() === normalizedLogin
+  );
+  return account ? account.organization : null;
 }
 
 function normalizeAdminAccounts(accounts) {
@@ -80,12 +131,13 @@ function normalizeAdminAccounts(accounts) {
     oldDefaultPasswords.includes(String(account.password || ""))
   );
 
-  if (!Array.isArray(accounts) || accounts.length < 3 || hasOldDefaults) {
+  if (!Array.isArray(accounts) || hasOldDefaults) {
     return getDefaultAdminAccounts();
   }
 
+  const defaults = getDefaultAdminAccounts();
   const byOrg = new Map(accounts.map(account => [account.organization, account]));
-  return getDefaultAdminAccounts().map(defaultAccount => ({
+  return defaults.map(defaultAccount => ({
     ...defaultAccount,
     ...(byOrg.get(defaultAccount.organization) || {})
   }));
@@ -106,7 +158,7 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 function getApiBaseUrl() {
-  const configured = window.BOLASHAQ_API_BASE || localStorage.getItem("bolashaq_api_base") || "";
+  const configured = window.KZOHUB_API_BASE || window.BOLASHAQ_API_BASE || localStorage.getItem("kzohub_api_base") || localStorage.getItem("bolashaq_api_base") || "";
   if (configured) return configured.replace(/\/$/, "");
   if (window.location.protocol.startsWith("http")) {
     return `${window.location.origin}/api`;
@@ -115,7 +167,7 @@ function getApiBaseUrl() {
 }
 
 function getAdminApiKey() {
-  return window.BOLASHAQ_ADMIN_API_KEY || localStorage.getItem("bolashaq_admin_api_key") || "";
+  return window.KZOHUB_ADMIN_API_KEY || window.BOLASHAQ_ADMIN_API_KEY || localStorage.getItem("kzohub_admin_api_key") || localStorage.getItem("bolashaq_admin_api_key") || "";
 }
 
 async function apiRequest(path, options = {}) {
@@ -128,7 +180,7 @@ async function apiRequest(path, options = {}) {
       ...options,
       headers: {
         "Content-Type": "application/json",
-        ...(adminApiKey ? { "X-Bolashaq-Admin-Key": adminApiKey } : {}),
+        ...(adminApiKey ? { "X-KzoHub-Admin-Key": adminApiKey } : {}),
         ...(options.headers || {})
       },
       signal: controller.signal
@@ -136,13 +188,35 @@ async function apiRequest(path, options = {}) {
 
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const message = payload.detail || `API error ${response.status}`;
+      const message = payload.detail || payload.message || `API error ${response.status}`;
       throw new Error(message);
     }
     return payload;
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+function upsertHubFromApi(apiHub) {
+  if (!apiHub || !apiHub.slug) return null;
+
+  const normalized = {
+    id: apiHub.id,
+    slug: apiHub.slug,
+    name: apiHub.name,
+    city: apiHub.city || "",
+    latitude: Number.isFinite(Number(apiHub.latitude)) ? Number(apiHub.latitude) : 44.8488,
+    longitude: Number.isFinite(Number(apiHub.longitude)) ? Number(apiHub.longitude) : 65.4823,
+    radius: Number.isFinite(Number(apiHub.geofence_radius ?? apiHub.radius)) ? Number(apiHub.geofence_radius ?? apiHub.radius) : 150,
+    geofenceEnabled: Boolean(apiHub.geofence_enabled ?? apiHub.geofenceEnabled)
+  };
+
+  settings.hubs = normalizeHubList([
+    ...getRegionalHubs().filter(hub => hub.slug !== normalized.slug),
+    normalized
+  ]);
+  localStorage.setItem("kzohub_settings", JSON.stringify(settings));
+  return normalized;
 }
 
 function upsertEmployeeFromApi(apiEmployee) {
@@ -169,7 +243,7 @@ function upsertEmployeeFromApi(apiEmployee) {
     employees.push(normalized);
   }
 
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
   return normalized;
 }
 
@@ -186,16 +260,31 @@ function upsertLogFromApi(apiLog) {
     logs.push(apiLog);
   }
 
-  localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+  localStorage.setItem("kzohub_logs", JSON.stringify(logs));
   return apiLog;
 }
 
 async function syncBackendBootstrap() {
   try {
-    const [employeesPayload, logsPayload] = await Promise.all([
+    const [employeesPayload, logsPayload, hubsPayload] = await Promise.all([
       apiRequest("/employees/"),
-      apiRequest("/logs/")
+      apiRequest("/logs/"),
+      apiRequest("/hubs/")
     ]);
+
+    if (Array.isArray(hubsPayload.hubs)) {
+      settings.hubs = normalizeHubList(hubsPayload.hubs.map(hub => ({
+        id: hub.id,
+        slug: hub.slug,
+        name: hub.name,
+        city: hub.city,
+        latitude: hub.latitude,
+        longitude: hub.longitude,
+        radius: hub.geofence_radius,
+        geofenceEnabled: hub.geofence_enabled
+      })));
+      localStorage.setItem("kzohub_settings", JSON.stringify(settings));
+    }
 
     if (Array.isArray(employeesPayload.employees)) {
       employees = employeesPayload.employees.map(item => ({
@@ -211,17 +300,18 @@ async function syncBackendBootstrap() {
         isVip: Boolean(item.isVip),
         schedules: item.schedules || []
       }));
-      localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+      localStorage.setItem("kzohub_employees", JSON.stringify(employees));
     }
 
     if (Array.isArray(logsPayload.logs)) {
       logs = logsPayload.logs;
-      localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+      localStorage.setItem("kzohub_logs", JSON.stringify(logs));
     }
 
     renderEmployeeAuthState();
     if (currentViewMode === "terminal") renderTerminalFeed();
     if (adminLoggedIn) updateAdminDashboard();
+    if (adminLoggedIn && currentAdminTab === "settings") loadSettingsInForm();
   } catch (err) {
     console.info("Backend API is not available, using local data.", err.message);
   }
@@ -230,7 +320,7 @@ async function syncBackendBootstrap() {
 // Initialize database from localStorage or mockData
 function initData() {
   // Load settings
-  const savedSettings = localStorage.getItem("bolashaq_settings");
+  const savedSettings = localStorage.getItem("kzohub_settings") || localStorage.getItem("bolashaq_settings");
   if (savedSettings) {
     settings = JSON.parse(savedSettings);
     if (!settings.settingsVersion || settings.settingsVersion < SETTINGS_VERSION) {
@@ -238,21 +328,22 @@ function initData() {
       settings.settingsVersion = SETTINGS_VERSION;
     }
   } else {
-    settings = {
+      settings = {
       settingsVersion: SETTINGS_VERSION,
       workdayStart: "09:00",
       accumulateThreshold: 5,
       violatorThreshold: 3,
       adminPin: "1234",
-      adminAccounts: getDefaultAdminAccounts(),
-      ownerUsername: "owner",
-      ownerPassword: "owner123",
+      hubs: DEFAULT_REGIONAL_HUBS,
+      adminAccounts: [{ organization: "kyzylorda", username: "kyzylorda-director", password: "kyzylorda123" }],
+      ownerUsername: "superadmin",
+      ownerPassword: "superadmin123",
       geoFenceEnabled: DEFAULT_GEOFENCE_ENABLED,
       geoFenceLat: 44.8488,
       geoFenceLng: 65.4823,
       geoFenceRadius: 150
     };
-    localStorage.setItem("bolashaq_settings", JSON.stringify(settings));
+    localStorage.setItem("kzohub_settings", JSON.stringify(settings));
   }
 
   settings = {
@@ -261,16 +352,18 @@ function initData() {
     geoFenceLat: 44.8488,
     geoFenceLng: 65.4823,
     geoFenceRadius: 150,
-    adminAccounts: getDefaultAdminAccounts(),
-    ownerUsername: "owner",
-    ownerPassword: "owner123",
+    hubs: DEFAULT_REGIONAL_HUBS,
+    adminAccounts: [{ organization: "kyzylorda", username: "kyzylorda-director", password: "kyzylorda123" }],
+    ownerUsername: "superadmin",
+    ownerPassword: "superadmin123",
     ...settings
   };
+  settings.hubs = normalizeHubList(settings.hubs);
   settings.adminAccounts = normalizeAdminAccounts(settings.adminAccounts);
-  localStorage.setItem("bolashaq_settings", JSON.stringify(settings));
+  localStorage.setItem("kzohub_settings", JSON.stringify(settings));
 
   // Load employees
-  const savedEmployees = localStorage.getItem("bolashaq_employees");
+  const savedEmployees = localStorage.getItem("kzohub_employees") || localStorage.getItem("bolashaq_employees");
   if (savedEmployees) {
     employees = JSON.parse(savedEmployees);
     if (employees.length === 0 && window.DEFAULT_EMPLOYEES && window.DEFAULT_EMPLOYEES.length > 0) {
@@ -281,7 +374,7 @@ function initData() {
   }
 
   // Load logs
-  const savedLogs = localStorage.getItem("bolashaq_logs");
+  const savedLogs = localStorage.getItem("kzohub_logs") || localStorage.getItem("bolashaq_logs");
   if (savedLogs) {
     logs = JSON.parse(savedLogs);
     if (logs.length === 0 && window.DEFAULT_LOGS && window.DEFAULT_LOGS.length > 0) {
@@ -292,8 +385,8 @@ function initData() {
   }
 
   ensureEmployeeAccounts();
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
-  localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_logs", JSON.stringify(logs));
 }
 
 function ensureEmployeeAccounts() {
@@ -312,30 +405,63 @@ function ensureEmployeeAccounts() {
   logs.forEach(log => {
     if (!log.organization) {
       const emp = employees.find(e => e.id === log.employeeId);
-      log.organization = emp ? emp.organization : "university";
+      log.organization = emp ? emp.organization : getRegionalHubs()[0].slug;
     }
   });
 }
 
 function inferOrganization(emp) {
-  const text = `${emp.department || ""} ${emp.name || ""}`.toLowerCase();
-  if (text.includes("мед") || text.includes("med")) return "medcollege";
-  if (text.includes("пед") || text.includes("ped")) return "pedcollege";
-  return "university";
+  const text = `${emp.organization || ""} ${emp.department || ""} ${emp.name || ""}`.toLowerCase();
+  const hub = getRegionalHubs().find(item =>
+    text.includes(item.slug) ||
+    text.includes(item.name.toLowerCase()) ||
+    (item.city && text.includes(item.city.toLowerCase()))
+  );
+  return hub ? hub.slug : getRegionalHubs()[0].slug;
 }
 
 function getOrganizationName(org) {
-  return ORGANIZATIONS[org] || ORGANIZATIONS.university;
+  const hub = getRegionalHubs().find(item => item.slug === org);
+  return hub ? hub.name : (getRegionalHubs()[0]?.name || "Regional hub");
+}
+
+function getHubBySlug(slug) {
+  return getRegionalHubs().find(item => item.slug === slug) || getRegionalHubs()[0];
+}
+
+function getCurrentGeofenceHub() {
+  const emp = getAuthenticatedEmployee();
+  return getHubBySlug(currentAdminOrganization || emp?.organization || getRegionalHubs()[0].slug);
+}
+
+function getSelectedGeofenceHubSlug() {
+  const select = document.getElementById("settings-geofence-hub");
+  if (adminAccessRole === "owner" && select?.value) return select.value;
+  return currentAdminOrganization || getRegionalHubs()[0].slug;
+}
+
+function getSelectedGeofenceHub() {
+  return getHubBySlug(getSelectedGeofenceHubSlug());
+}
+
+function renderHubOptions(select, selectedValue) {
+  if (!select) return;
+  const hubs = getRegionalHubs();
+  select.innerHTML = hubs
+    .map(hub => `<option value="${hub.slug}">${hub.name}</option>`)
+    .join("");
+  select.value = hubs.some(hub => hub.slug === selectedValue) ? selectedValue : hubs[0].slug;
 }
 
 function getRoleLabel(role) {
-  if (role === "teacher") return "Преподаватель";
-  if (role === "student") return "Студент";
-  return "Администрация";
+  if (role === "manager") return "Менеджер";
+  if (role === "security") return "Охрана";
+  if (role === "admin") return "Администрация";
+  return "Сотрудник";
 }
 
-function isStudentAccount(account) {
-  return account && account.role === "student";
+function isStudentAccount() {
+  return false;
 }
 
 function getStudentOwnerStudents(ownerId) {
@@ -361,11 +487,11 @@ function getQrTimeSlot() {
 }
 
 function buildGateQrPayload() {
-  return "BOLASHAQ-MAIN-GATE-01";
+  return "KZOHUB-COMMON-GATE";
 }
 
 function buildEmployeeQrPayload(emp) {
-  return `BOLASHAQ-EMPLOYEE:${emp.id}:${getQrTimeSlot()}`;
+  return `KZOHUB-EMPLOYEE:${emp.id}:${getQrTimeSlot()}`;
 }
 
 function renderQrCode(container, text, size) {
@@ -392,12 +518,11 @@ function isGateQrPayload(decodedText) {
   if (!text) return false;
 
   const gatePayloads = new Set([
-    "BOLASHAQ-MAIN-GATE",
-    "BOLASHAQ-MAIN-GATE-01"
+    "KZOHUB-COMMON-GATE"
   ]);
 
   if (gatePayloads.has(text)) return true;
-  if (text.startsWith("BOLASHAQ-MAIN-GATE:")) {
+  if (text.startsWith("KZOHUB-GATE:")) {
     const parts = text.split(":");
     return isFreshQrSlot(parts[1]);
   }
@@ -724,11 +849,11 @@ function configureAuthScreen(role) {
   const adminBlock = document.getElementById("admin-login-block");
   const ownerBlock = document.getElementById("owner-login-block");
 
-  if (title) title.textContent = isOwner ? "Вход для владельца" : "Вход для администратора";
+  if (title) title.textContent = isOwner ? "Вход для супер-админа" : "Вход для директора хаба";
   if (note) {
     note.textContent = isOwner
-      ? "Введите логин и пароль владельца."
-      : "Введите логин и пароль администратора организации.";
+      ? "Введите логин и пароль головного офиса."
+      : "Введите логин и пароль директора Kyzylorda Hub.";
   }
   if (adminBlock) adminBlock.style.display = isOwner ? "none" : "flex";
   if (ownerBlock) ownerBlock.style.display = isOwner ? "flex" : "none";
@@ -817,10 +942,7 @@ function getAuthenticatedEmployee() {
 }
 
 function switchEmployeeTab(tab) {
-  const account = getAuthenticatedEmployee();
-  const allowedTabs = isStudentAccount(account)
-    ? ["scan", "attendance"]
-    : ["scan", "schedule", "duty", "groups", "attendance"];
+  const allowedTabs = ["scan", "attendance"];
   currentEmployeeTab = allowedTabs.includes(tab) ? tab : "scan";
 
   document.querySelectorAll(".employee-tab-btn").forEach(btn => btn.classList.remove("active"));
@@ -870,7 +992,7 @@ function addOwnStudentGroup() {
 
   owner.studentGroups = Array.isArray(owner.studentGroups) ? owner.studentGroups : [];
   owner.studentGroups.push(groupName);
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
   groupInput.value = "";
   renderStudentGroups(owner);
   showToast("Группа создана", "success");
@@ -908,7 +1030,7 @@ function addStudentToOwnGroup() {
     id: generateStudentId(),
     name,
     role: "student",
-    organization: owner.organization || "university",
+    organization: owner.organization || getRegionalHubs()[0].slug,
     department: studentGroup,
     studentGroup,
     ownerEmployeeId: owner.id,
@@ -920,7 +1042,7 @@ function addStudentToOwnGroup() {
     schedules: []
   });
 
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
   nameInput.value = "";
   loginInput.value = "";
   passwordInput.value = "";
@@ -937,8 +1059,8 @@ function deleteOwnStudent(studentId) {
 
   employees = employees.filter(e => e.id !== studentId);
   logs = logs.filter(l => l.employeeId !== studentId);
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
-  localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_logs", JSON.stringify(logs));
   renderStudentGroups(owner);
   showToast("Студент удален", "success");
 }
@@ -956,7 +1078,7 @@ function deleteOwnStudentGroup(groupName) {
   if (!confirm(`Удалить группу ${groupName}?`)) return;
 
   owner.studentGroups = getOwnerStudentGroups(owner).filter(group => group !== groupName);
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
   renderStudentGroups(owner);
   showToast("Группа удалена", "success");
 }
@@ -1081,10 +1203,12 @@ function renderStudentGroups(owner) {
 
 function addOwnScheduleItem() {
   const emp = employees.find(e => e.id === currentEmployeeId);
-  if (!emp || emp.role !== "teacher") {
-    showToast("Расписание уроков доступно только преподавателям", "error");
+  if (!emp) {
+    showToast("Сначала войдите в аккаунт сотрудника", "error");
     return;
   }
+  showToast("Расписание занятий отключено для Kyzylorda Hub", "info");
+  return;
 
   const subjectInput = document.getElementById("employee-sched-subject");
   const groupInput = document.getElementById("employee-sched-group");
@@ -1110,7 +1234,7 @@ function addOwnScheduleItem() {
 
   emp.schedules = emp.schedules || [];
   emp.schedules.push({ day, subject, group, startTime, endTime });
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
 
   subjectInput.value = "";
   groupInput.value = "";
@@ -1126,12 +1250,12 @@ function addOwnScheduleItem() {
 
 function deleteOwnScheduleItem(index) {
   const emp = employees.find(e => e.id === currentEmployeeId);
-  if (!emp || emp.role !== "teacher" || !emp.schedules || !emp.schedules[index]) return;
+  if (!emp || !emp.schedules || !emp.schedules[index]) return;
 
   if (!confirm("Удалить эту пару из вашего расписания?")) return;
 
   emp.schedules.splice(index, 1);
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
   refreshEmployeeMobileView();
   if (adminLoggedIn) {
     renderEmployeesList();
@@ -1145,22 +1269,9 @@ function renderEmployeeDuty(emp) {
   const note = document.getElementById("emp-duty-note");
   if (!title || !text || !note || !emp) return;
 
-  const todaySchedule = (emp.schedules || [])
-    .filter(item => item.day === mockTime.day)
-    .sort((a, b) => a.startTime.localeCompare(b.startTime));
-
-  title.innerText = "Дежурство на сегодня";
-  if (emp.dutyToday || emp.isOnDuty) {
-    text.innerText = `Вы назначены дежурным: ${getOrganizationName(emp.organization)}`;
-    note.innerText = "Проверьте входную зону и отмечайте присутствие через QR как обычно.";
-  } else if (todaySchedule.length > 0) {
-    const firstClass = todaySchedule[0];
-    text.innerText = `Назначений нет. Сегодня первая пара: ${firstClass.startTime} · ${firstClass.subject}`;
-    note.innerText = "Если админ назначит дежурство, оно будет отображаться здесь.";
-  } else {
-    text.innerText = `Назначений нет · ${getOrganizationName(emp.organization)}`;
-    note.innerText = "Если сотрудник назначен дежурным, админ может указать это в примечании или расписании.";
-  }
+  title.innerText = "Региональный хаб";
+  text.innerText = `${getOrganizationName(emp.organization)} · начало дня ${settings.workdayStart}`;
+  note.innerText = "Учебные расписания отключены. QR фиксирует рабочий вход и выход сотрудника.";
 }
 
 function refreshEmployeeMobileView() {
@@ -1172,21 +1283,18 @@ function refreshEmployeeMobileView() {
 
   // Profile
   document.getElementById("emp-mobile-name").innerText = emp.name;
-  document.getElementById("emp-mobile-role").innerText = emp.role === "teacher" ? "Преподаватель" : "Администрация";
+  document.getElementById("emp-mobile-role").innerText = getRoleLabel(emp.role);
   document.getElementById("emp-mobile-org").innerText = getOrganizationName(emp.organization);
   document.getElementById("emp-mobile-dept").innerText = emp.department;
   document.getElementById("emp-mobile-avatar").src = emp.avatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(emp.name)}`;
   generateEmployeeMobileQR(emp);
   document.getElementById("emp-mobile-role").innerText = getRoleLabel(emp.role);
-  const studentMode = isStudentAccount(emp);
-  if (studentMode) {
-    document.getElementById("emp-mobile-dept").innerText = `${emp.studentGroup || emp.department || "Группа"} · куратор: ${emp.ownerEmployeeName || "сотрудник"}`;
-  }
+  const studentMode = false;
   ["schedule", "duty", "groups"].forEach(tab => {
     const btn = document.getElementById(`employee-tab-btn-${tab}`);
-    if (btn) btn.style.display = studentMode ? "none" : "flex";
+    if (btn) btn.style.display = "none";
   });
-  if (studentMode && !["scan", "attendance"].includes(currentEmployeeTab)) {
+  if (!["scan", "attendance"].includes(currentEmployeeTab)) {
     currentEmployeeTab = "scan";
   }
   
@@ -1206,7 +1314,7 @@ function refreshEmployeeMobileView() {
   const warningCard = document.getElementById("emp-mobile-warning-card");
   const warningText = document.getElementById("emp-mobile-warning-text");
   const statsGrid = document.querySelector(".mobile-stats-grid");
-  if (statsGrid) statsGrid.style.display = studentMode ? "none" : "grid";
+  if (statsGrid) statsGrid.style.display = "grid";
   
   const K = settings.accumulateThreshold;
   const violatorThreshold = settings.violatorThreshold;
@@ -1214,9 +1322,7 @@ function refreshEmployeeMobileView() {
   // Calculate remaining regular latenesses until next critical
   const leftToNextCrit = K - (stats.regularUnexcused % K);
   
-  if (studentMode) {
-    warningCard.style.display = "none";
-  } else if (stats.criticalTotal >= violatorThreshold) {
+  if (stats.criticalTotal >= violatorThreshold) {
     warningCard.style.display = "block";
     warningCard.style.borderLeft = "4px solid var(--status-critical)";
     warningText.innerHTML = `<span class="bold-alert">Внимание!</span> Вы в папке критических нарушителей (${stats.criticalTotal} крит. нарушений).`;
@@ -1228,69 +1334,24 @@ function refreshEmployeeMobileView() {
     warningCard.style.display = "none";
   }
 
-  renderStudentGroups(emp);
+  renderStudentGroups(null);
 
   // Load Schedule Today
   const scheduleList = document.getElementById("emp-mobile-schedule-list");
   const scheduleEditor = document.getElementById("employee-schedule-editor");
   scheduleList.innerHTML = "";
   
-  if (studentMode) {
-    if (scheduleEditor) scheduleEditor.style.display = "none";
-  } else if (emp.role === "staff") {
-    if (scheduleEditor) scheduleEditor.style.display = "none";
-    const item = document.createElement("div");
-    item.className = "mobile-schedule-item";
-    item.innerHTML = `
-      <div class="mobile-schedule-info">
-        <span class="mobile-schedule-subj">Рабочее время</span>
-        <span class="mobile-schedule-time">Начало дня: ${settings.workdayStart}</span>
-      </div>
-      <span class="mobile-schedule-badge" style="background: rgba(16, 185, 129, 0.1); color: var(--status-ok);">Стандарт</span>
-    `;
-    scheduleList.appendChild(item);
-  } else {
-    if (scheduleEditor) scheduleEditor.style.display = "flex";
-    const allClasses = [...(emp.schedules || [])].sort((a, b) => a.day - b.day || a.startTime.localeCompare(b.startTime));
-    if (allClasses.length === 0) {
-      const item = document.createElement("div");
-      item.className = "mobile-schedule-item";
-      item.innerHTML = `
-        <div class="mobile-schedule-info">
-          <span class="mobile-schedule-subj" style="color: var(--text-muted);">Расписание пока пустое</span>
-        </div>
-      `;
-      scheduleList.appendChild(item);
-    } else {
-      // Determine if a class is active right now
-      const mockMins = timeToMins(mockTime.time);
-      const dayNames = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-      
-      allClasses.forEach(cls => {
-        const originalIndex = emp.schedules.indexOf(cls);
-        const startMins = timeToMins(cls.startTime);
-        const endMins = timeToMins(cls.endTime);
-        const isToday = cls.day === mockTime.day;
-        const isActive = isToday && mockMins >= startMins && mockMins <= endMins;
-        
-        const item = document.createElement("div");
-        item.className = `mobile-schedule-item ${isActive ? "active" : ""}`;
-        item.innerHTML = `
-          <div class="mobile-schedule-info">
-            <span class="mobile-schedule-subj">${cls.subject}</span>
-            <span class="mobile-schedule-time">${dayNames[cls.day]}, ${cls.startTime} - ${cls.endTime}${cls.group ? ` · ${cls.group}` : ""}</span>
-          </div>
-          <div class="mobile-schedule-actions">
-            ${isActive ? '<span class="mobile-schedule-badge">Пара идет</span>' : isToday ? '<span class="mobile-schedule-badge muted">Сегодня</span>' : ""}
-            <button class="mobile-schedule-delete" onclick="deleteOwnScheduleItem(${originalIndex})" title="Удалить пару">
-              <i data-lucide="trash-2"></i>
-            </button>
-          </div>
-        `;
-        scheduleList.appendChild(item);
-      });
-    }
-  }
+  if (scheduleEditor) scheduleEditor.style.display = "none";
+  const item = document.createElement("div");
+  item.className = "mobile-schedule-item";
+  item.innerHTML = `
+    <div class="mobile-schedule-info">
+      <span class="mobile-schedule-subj">Рабочий день</span>
+      <span class="mobile-schedule-time">Начало: ${settings.workdayStart}</span>
+    </div>
+    <span class="mobile-schedule-badge" style="background: rgba(16, 185, 129, 0.1); color: var(--status-ok);">Хаб</span>
+  `;
+  scheduleList.appendChild(item);
 
   renderEmployeeDuty(emp);
 
@@ -1332,80 +1393,21 @@ function refreshEmployeeMobileView() {
 
 // --- EVALUATOR LOGIC ---
 function calculateLateness(emp, checkInTimeStr, dayOfWeek, dateStr) {
-  if (isStudentAccount(emp)) {
-    return { status: "normal", details: `Студент ${emp.studentGroup || emp.department || ""}: проход зафиксирован.` };
-  }
-
   if (emp.isVip) {
     return { status: "vip", details: "Прибытие по VIP-статусу. Опоздания не фиксируются." };
   }
 
   const checkInMins = timeToMins(checkInTimeStr);
-  
-  if (emp.role === "teacher") {
-    const todayClasses = emp.schedules.filter(c => c.day === dayOfWeek);
-    
-    if (todayClasses.length === 0) {
-      // If no classes today, check standard workday start
-      const startMins = timeToMins(settings.workdayStart);
-      if (checkInMins > startMins) {
-        const diff = checkInMins - startMins;
-        return { 
-          status: "late", 
-          details: `Опоздание на ${diff} мин. относительно начала дня (${settings.workdayStart}) при отсутствии пар.` 
-        };
-      }
-      return { status: "normal", details: "Прибыл вовремя в день без пар." };
-    }
-    
-    // Check if arriving DURING any class
-    for (let cls of todayClasses) {
-      const startMins = timeToMins(cls.startTime);
-      const endMins = timeToMins(cls.endTime);
-      
-      if (checkInMins > startMins && checkInMins <= endMins) {
-        const diff = checkInMins - startMins;
-        return {
-          status: "critical",
-          details: `Критическое опоздание во время пары: предмет "${cls.subject}" начался в ${cls.startTime} (опоздание на ${diff} мин.).`
-        };
-      }
-    }
-    
-    // If not during a class, let's look at chronological classes today
-    // Sort classes
-    const sortedClasses = [...todayClasses].sort((a, b) => a.startTime.localeCompare(b.startTime));
-    const earliestClass = sortedClasses[0];
-    const earliestClassStartMins = timeToMins(earliestClass.startTime);
-    
-    // If check-in is after the first class finished (or after class started, but not during it - which means they arrived after class ended)
-    if (checkInMins > earliestClassStartMins) {
-      // Missed class entirely!
-      return {
-        status: "critical",
-        details: `Критическое опоздание: прибыл в ${checkInTimeStr}, когда первая пара "${earliestClass.subject}" (${earliestClass.startTime}-${earliestClass.endTime}) уже завершилась.`
-      };
-    }
-    
-    // If checking in before first class
-    // Is it late relative to standard start but still before class? E.g. class is at 11:00, checking in at 10:00.
-    // They are on time for their class! So it is "normal".
-    return { status: "normal", details: `Прибыл вовремя перед первой парой "${earliestClass.subject}" (${earliestClass.startTime}).` };
-  } 
-  
-  if (emp.role === "staff") {
-    const startMins = timeToMins(settings.workdayStart);
-    if (checkInMins > startMins) {
-      const diff = checkInMins - startMins;
-      return { 
-        status: "late", 
-        details: `Опоздание на ${diff} мин. относительно начала рабочего дня (${settings.workdayStart}).` 
-      };
-    }
-    return { status: "normal", details: "Прибыл вовремя к началу рабочего дня." };
+  const startMins = timeToMins(settings.workdayStart);
+  if (checkInMins > startMins) {
+    const diff = checkInMins - startMins;
+    return {
+      status: "late",
+      details: `Опоздание на ${diff} мин. относительно начала рабочего дня (${settings.workdayStart}).`
+    };
   }
 
-  return { status: "normal", details: "Приход зафиксирован." };
+  return { status: "normal", details: `Прибыл вовремя в ${getOrganizationName(emp.organization)}.` };
 }
 
 // Helper: Calculate statistics for a single employee (including unexcused latenesses and accumulations)
@@ -1452,6 +1454,8 @@ function calculateEmployeeStats(empId) {
 async function syncAttendanceScanWithBackend(empId, qrPayload) {
   const emp = employees.find(e => e.id === empId);
   if (!emp) return null;
+  const todayLog = logs.find(l => l.employeeId === empId && l.date === mockTime.date);
+  const scanType = todayLog && !todayLog.checkOutTime ? "out" : "in";
 
   try {
     const payload = await apiRequest("/attendance/scan/", {
@@ -1459,7 +1463,10 @@ async function syncAttendanceScanWithBackend(empId, qrPayload) {
       body: JSON.stringify({
         employeeId: emp.id,
         employeeUid: emp.uid || "",
-        qrPayload: qrPayload || "BOLASHAQ-MAIN-GATE-01",
+        qrPayload: qrPayload || buildGateQrPayload(),
+        latitude: lastScanLocation?.latitude,
+        longitude: lastScanLocation?.longitude,
+        scan_type: scanType,
         scannedAt: new Date().toISOString()
       })
     });
@@ -1473,7 +1480,7 @@ async function syncAttendanceScanWithBackend(empId, qrPayload) {
   }
 }
 
-function executeCheckInOrOut(empId, qrPayload = "BOLASHAQ-MAIN-GATE-01") {
+function executeCheckInOrOut(empId, qrPayload = buildGateQrPayload()) {
   const emp = employees.find(e => e.id === empId);
   if (!emp) {
     showToast("Сотрудник не найден!", "error");
@@ -1521,7 +1528,7 @@ function executeCheckInOrOut(empId, qrPayload = "BOLASHAQ-MAIN-GATE-01") {
       };
 
       logs.push(newLog);
-      localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+      localStorage.setItem("kzohub_logs", JSON.stringify(logs));
       title.innerText = "Вход студента зафиксирован";
       msg.innerText = `${emp.name} · ${emp.studentGroup || emp.department || "Группа"}`;
       iconGraphic.setAttribute("data-lucide", "check");
@@ -1533,7 +1540,7 @@ function executeCheckInOrOut(empId, qrPayload = "BOLASHAQ-MAIN-GATE-01") {
     } else if (!todayLog.checkOutTime) {
       todayLog.checkOutTime = currentTimeStr;
       todayLog.details = `${todayLog.details || ""} Выход зафиксирован.`;
-      localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+      localStorage.setItem("kzohub_logs", JSON.stringify(logs));
       title.innerText = "Выход студента зафиксирован";
       msg.innerText = `${emp.name}. Проход завершен.`;
       durationLabel.innerText = `Вход: ${todayLog.checkInTime} | Выход: ${todayLog.checkOutTime}`;
@@ -1588,11 +1595,11 @@ function executeCheckInOrOut(empId, qrPayload = "BOLASHAQ-MAIN-GATE-01") {
     };
 
     logs.push(newLog);
-    localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+    localStorage.setItem("kzohub_logs", JSON.stringify(logs));
 
     // Show feedback popup
     title.innerText = "Успешный Вход";
-    msg.innerText = `${emp.name} (${emp.role === "teacher" ? "Преподаватель" : "Администрация"})`;
+    msg.innerText = `${emp.name} (${getRoleLabel(emp.role)})`;
     
     let statusClass = "status-normal";
     let statusLabel = "Вовремя";
@@ -1646,7 +1653,7 @@ function executeCheckInOrOut(empId, qrPayload = "BOLASHAQ-MAIN-GATE-01") {
     const mins = diff % 60;
     todayLog.workDuration = `${hrs} ч. ${mins} мин.`;
     
-    localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+    localStorage.setItem("kzohub_logs", JSON.stringify(logs));
 
     // Show feedback popup
     title.innerText = "Успешный Выход";
@@ -1778,7 +1785,7 @@ function renderTerminalFeed() {
 // --- TERMINAL CAMERA SCANNING CONTROLLER ---
 function getEmployeeIdFromQrPayload(decodedText) {
   const text = String(decodedText || "").trim();
-  if (text.startsWith("BOLASHAQ-EMPLOYEE:")) {
+  if (text.startsWith("BOLASHAQ-EMPLOYEE:") || text.startsWith("KZOHUB-EMPLOYEE:")) {
     const parts = text.split(":");
     if (parts.length >= 3 && !isFreshQrSlot(parts[2])) return null;
     return parts[1] || null;
@@ -1896,6 +1903,11 @@ async function openMobileScanner() {
       console.log("Scanned QR Text:", decodedText);
       
       if (isGateQrPayload(decodedText)) {
+        const insideFence = await ensureInsideGeoFence();
+        if (!insideFence) {
+          scannerProcessing = false;
+          return;
+        }
         // Successfully scanned the gate! Execute check in/out for current user
         executeCheckInOrOut(authenticatedEmployee.id, decodedText);
         closeMobileScanner();
@@ -1944,6 +1956,8 @@ async function simulateCheckIn() {
     return;
   }
 
+  const insideFence = await ensureInsideGeoFence();
+  if (!insideFence) return;
   executeCheckInOrOut(authenticatedEmployee.id);
 }
 
@@ -1962,7 +1976,7 @@ function loginAdmin() {
   if (account) {
     adminLoggedIn = true;
     adminAccessRole = "admin";
-    currentAdminOrganization = getOrganizationByAdminLogin(login) || account.organization || "university";
+    currentAdminOrganization = getOrganizationByAdminLogin(login) || account.organization || getRegionalHubs()[0].slug;
     document.getElementById("admin-auth-screen").style.display = "none";
     document.getElementById("admin-main-panel").style.display = "flex";
     loginInput.value = "";
@@ -2013,6 +2027,8 @@ function configureAdminAccessView() {
 
   const orgFilter = document.getElementById("filter-organization");
   if (orgFilter) {
+    orgFilter.innerHTML = `<option value="all">Все хабы</option>` +
+      getRegionalHubs().map(hub => `<option value="${hub.slug}">${hub.name}</option>`).join("");
     if (adminAccessRole === "admin" && currentAdminOrganization) {
       orgFilter.value = currentAdminOrganization;
       orgFilter.disabled = true;
@@ -2024,12 +2040,116 @@ function configureAdminAccessView() {
   const label = document.getElementById("admin-access-label");
   if (label) {
     label.innerText = isOwner
-      ? "Уровень доступа: Владелец · только итоги"
-      : `Уровень доступа: Админ · ${getOrganizationName(currentAdminOrganization)}`;
+      ? "Уровень доступа: Супер-админ · все хабы"
+      : `Уровень доступа: Директор · ${getOrganizationName(currentAdminOrganization)}`;
   }
   if (label && isOwner) {
-    label.innerText = "Уровень доступа: Владелец · итоги и аккаунты";
+    label.innerText = "Уровень доступа: Супер-админ · хабы и директора";
   }
+}
+
+function renderHubSettingsForm() {
+  const box = document.querySelector(".admin-org-accounts-box");
+  if (!box) return;
+
+  const accounts = normalizeAdminAccounts(settings.adminAccounts);
+  const isOwner = adminAccessRole === "owner";
+  const hubs = isOwner
+    ? getRegionalHubs()
+    : getRegionalHubs().filter(hub => hub.slug === currentAdminOrganization);
+  box.innerHTML = `
+    <div class="settings-subtitle">Хабы и аккаунты директоров</div>
+    <div id="hub-settings-list"></div>
+    ${isOwner ? `
+      <div class="settings-subtitle" style="margin-top: 14px;">Добавить хаб</div>
+      <div class="employee-account-grid">
+        <div class="form-group">
+          <label for="settings-new-hub-name">Название хаба:</label>
+          <input type="text" id="settings-new-hub-name" placeholder="Aktobe Hub">
+        </div>
+        <div class="form-group">
+          <label for="settings-new-hub-city">Город:</label>
+          <input type="text" id="settings-new-hub-city" placeholder="Aktobe">
+        </div>
+        <div class="form-group">
+          <label for="settings-new-hub-login">Логин директора:</label>
+          <input type="text" id="settings-new-hub-login" placeholder="aktobe-director">
+        </div>
+        <div class="form-group">
+          <label for="settings-new-hub-password">Пароль директора:</label>
+          <input type="text" id="settings-new-hub-password" placeholder="aktobe123">
+        </div>
+      </div>
+      <button class="btn-secondary" type="button" onclick="addHubSettingsDraft()" style="width: fit-content;">Добавить хаб</button>
+    ` : ""}
+  `;
+
+  const list = document.getElementById("hub-settings-list");
+  list.innerHTML = hubs.map(hub => {
+    const account = accounts.find(item => item.organization === hub.slug) || {};
+    return `
+      <div class="employee-account-grid" data-hub-row="${hub.slug}">
+        <div class="form-group">
+          <label>Хаб:</label>
+          <input type="text" id="settings-hub-name-${hub.slug}" value="${hub.name}" ${isOwner ? "" : "readonly"}>
+        </div>
+        <div class="form-group">
+          <label>Город:</label>
+          <input type="text" id="settings-hub-city-${hub.slug}" value="${hub.city || ""}">
+        </div>
+        <div class="form-group">
+          <label>Логин директора:</label>
+          <input type="text" id="settings-admin-${hub.slug}-login" value="${account.username || ""}">
+        </div>
+        <div class="form-group">
+          <label>Пароль директора:</label>
+          <input type="text" id="settings-admin-${hub.slug}-password" value="${account.password || ""}">
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function addHubSettingsDraft() {
+  const nameInput = document.getElementById("settings-new-hub-name");
+  const cityInput = document.getElementById("settings-new-hub-city");
+  const loginInput = document.getElementById("settings-new-hub-login");
+  const passwordInput = document.getElementById("settings-new-hub-password");
+
+  const name = nameInput.value.trim();
+  const city = cityInput.value.trim();
+  const slug = slugifyHub(name || city);
+  const username = (loginInput.value.trim().toLowerCase() || `${slug}-director`);
+  const password = passwordInput.value || `${slug}123`;
+
+  if (!name || !slug || !username || !password) {
+    showToast("Заполните название хаба, логин и пароль директора", "error");
+    return;
+  }
+
+  if (getRegionalHubs().some(hub => hub.slug === slug)) {
+    showToast("Такой хаб уже есть", "error");
+    return;
+  }
+
+  settings.hubs = normalizeHubList([
+    ...getRegionalHubs(),
+    {
+      slug,
+      name,
+      city,
+      latitude: 44.8488,
+      longitude: 65.4823,
+      radius: 150,
+      geofenceEnabled: DEFAULT_GEOFENCE_ENABLED
+    }
+  ]);
+  settings.adminAccounts = normalizeAdminAccounts([
+    ...(settings.adminAccounts || []),
+    { organization: slug, username, password }
+  ]);
+  renderHubSettingsForm();
+  showToast("Хаб добавлен. Нажмите «Сохранить настройки», чтобы закрепить изменения.", "success");
 }
 
 function getAdminScopeOrganization() {
@@ -2039,7 +2159,7 @@ function getAdminScopeOrganization() {
 function isInAdminScope(entity) {
   const scope = getAdminScopeOrganization();
   if (!scope) return true;
-  return (entity.organization || "university") === scope;
+  return (entity.organization || getRegionalHubs()[0].slug) === scope;
 }
 
 function getScopedEmployees() {
@@ -2091,41 +2211,236 @@ function switchAdminTab(tab) {
   }
 }
 
+function getGeofenceFormValues() {
+  const latitude = parseFloat(document.getElementById("settings-geofence-lat")?.value);
+  const longitude = parseFloat(document.getElementById("settings-geofence-lng")?.value);
+  const radius = parseInt(document.getElementById("settings-geofence-radius")?.value);
+  const enabled = Boolean(document.getElementById("settings-geofence-enabled")?.checked);
+
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+    throw new Error("Укажите корректную широту от -90 до 90.");
+  }
+  if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    throw new Error("Укажите корректную долготу от -180 до 180.");
+  }
+  if (!Number.isFinite(radius) || radius <= 0) {
+    throw new Error("Укажите корректный радиус больше 0 метров.");
+  }
+
+  return { latitude, longitude, radius, enabled };
+}
+
+function syncGeofenceInputsFromHub(hub) {
+  const targetHub = hub || getSelectedGeofenceHub();
+  if (!targetHub) return;
+
+  const lat = Number.isFinite(Number(targetHub.latitude)) ? Number(targetHub.latitude) : 44.8488;
+  const lng = Number.isFinite(Number(targetHub.longitude)) ? Number(targetHub.longitude) : 65.4823;
+  const radius = Number.isFinite(Number(targetHub.radius)) ? Number(targetHub.radius) : 150;
+
+  document.getElementById("settings-geofence-enabled").checked = Boolean(targetHub.geofenceEnabled ?? settings.geoFenceEnabled);
+  document.getElementById("settings-geofence-lat").value = lat.toFixed(6);
+  document.getElementById("settings-geofence-lng").value = lng.toFixed(6);
+  document.getElementById("settings-geofence-radius").value = radius;
+  updateHubLocationMap(lat, lng, radius, true);
+}
+
+function updateHubLocationMap(latitude, longitude, radius, panToPoint = false) {
+  if (!hubLocationMap || typeof L === "undefined") return;
+  const latLng = [latitude, longitude];
+
+  if (!hubLocationMarker) {
+    hubLocationMarker = L.marker(latLng, { draggable: true }).addTo(hubLocationMap);
+    hubLocationMarker.on("dragend", () => {
+      const markerLatLng = hubLocationMarker.getLatLng();
+      setHubLocationPoint(markerLatLng.lat, markerLatLng.lng, false);
+    });
+  } else {
+    hubLocationMarker.setLatLng(latLng);
+  }
+
+  if (!hubLocationCircle) {
+    hubLocationCircle = L.circle(latLng, {
+      radius,
+      color: "#6366f1",
+      fillColor: "#6366f1",
+      fillOpacity: 0.12,
+      weight: 2
+    }).addTo(hubLocationMap);
+  } else {
+    hubLocationCircle.setLatLng(latLng);
+    hubLocationCircle.setRadius(radius);
+  }
+
+  if (panToPoint) hubLocationMap.setView(latLng, 16);
+  setTimeout(() => hubLocationMap.invalidateSize(), 50);
+}
+
+function setHubLocationPoint(latitude, longitude, panToPoint = true) {
+  const radius = parseInt(document.getElementById("settings-geofence-radius")?.value) || 150;
+  document.getElementById("settings-geofence-lat").value = Number(latitude).toFixed(6);
+  document.getElementById("settings-geofence-lng").value = Number(longitude).toFixed(6);
+  updateHubLocationMap(Number(latitude), Number(longitude), radius, panToPoint);
+}
+
+function updateHubLocationRadius() {
+  try {
+    const { latitude, longitude, radius } = getGeofenceFormValues();
+    updateHubLocationMap(latitude, longitude, radius, false);
+  } catch {
+    // Keep typing smooth while the number fields are temporarily incomplete.
+  }
+}
+
+function initializeHubLocationMap() {
+  const container = document.getElementById("hubLocationMap");
+  if (!container || typeof L === "undefined") return;
+
+  const hub = getSelectedGeofenceHub();
+  const lat = Number.isFinite(Number(hub?.latitude)) ? Number(hub.latitude) : 44.8488;
+  const lng = Number.isFinite(Number(hub?.longitude)) ? Number(hub.longitude) : 65.4823;
+  const radius = Number.isFinite(Number(hub?.radius)) ? Number(hub.radius) : 150;
+
+  if (!hubLocationMap) {
+    hubLocationMap = L.map(container).setView([lat, lng], 16);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap"
+    }).addTo(hubLocationMap);
+    hubLocationMap.on("click", event => {
+      setHubLocationPoint(event.latlng.lat, event.latlng.lng, false);
+    });
+  }
+
+  updateHubLocationMap(lat, lng, radius, true);
+}
+
+function handleGeofenceHubChange() {
+  syncGeofenceInputsFromHub(getSelectedGeofenceHub());
+}
+
+async function useCurrentHubLocation() {
+  const isSecureOrigin = window.location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  if (!isSecureOrigin) {
+    showToast("GPS работает только на HTTPS или localhost.", "error");
+    return;
+  }
+
+  try {
+    showToast("Получаем текущее местоположение...", "info");
+    const position = await getCurrentPosition();
+    setHubLocationPoint(position.coords.latitude, position.coords.longitude, true);
+    showToast("Местоположение получено.", "success");
+  } catch {
+    showToast("Не удалось получить местоположение. Разрешите доступ к GPS в браузере.", "error");
+  }
+}
+
+async function saveHubGeofenceToBackend(hub, values) {
+  if (!hub?.id) return null;
+
+  const payload = await apiRequest(`/hubs/${encodeURIComponent(hub.id)}/geofence/`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      latitude: values.latitude,
+      longitude: values.longitude,
+      geofence_radius: values.radius,
+      geofence_enabled: values.enabled,
+      actor_role: adminAccessRole === "owner" ? "super_admin" : "hub_admin",
+      actor_hub_slug: currentAdminOrganization || ""
+    })
+  });
+
+  if (payload.hub) return upsertHubFromApi(payload.hub);
+  return null;
+}
+
+async function saveHubGeofenceOnly() {
+  try {
+    const values = getGeofenceFormValues();
+    const hub = getSelectedGeofenceHub();
+
+    settings.geoFenceEnabled = values.enabled;
+    settings.geoFenceLat = values.latitude;
+    settings.geoFenceLng = values.longitude;
+    settings.geoFenceRadius = values.radius;
+    settings.hubs = normalizeHubList(getRegionalHubs().map(item => (
+      item.slug === hub.slug
+        ? { ...item, geofenceEnabled: values.enabled, latitude: values.latitude, longitude: values.longitude, radius: values.radius }
+        : item
+    )));
+    localStorage.setItem("kzohub_settings", JSON.stringify(settings));
+
+    await saveHubGeofenceToBackend(hub, values);
+    showToast("Местоположение хаба сохранено.", "success");
+  } catch (err) {
+    showToast(err.message || "Не удалось сохранить местоположение хаба.", "error");
+  }
+}
+
 // Load settings into form fields
 function loadSettingsInForm() {
+  const isOwner = adminAccessRole === "owner";
   document.getElementById("settings-workday-start").value = settings.workdayStart;
   document.getElementById("settings-accumulate-threshold").value = settings.accumulateThreshold;
   document.getElementById("settings-violator-threshold").value = settings.violatorThreshold;
-  const adminAccounts = settings.adminAccounts || [];
-  ["university", "pedcollege", "medcollege"].forEach(org => {
-    const account = adminAccounts.find(item => item.organization === org) || {};
-    document.getElementById(`settings-admin-${org}-login`).value = account.username || "";
-    document.getElementById(`settings-admin-${org}-password`).value = account.password || "";
-  });
-  document.getElementById("settings-owner-login").value = settings.ownerUsername;
-  document.getElementById("settings-owner-password").value = settings.ownerPassword;
-  document.getElementById("settings-geofence-enabled").checked = Boolean(settings.geoFenceEnabled);
-  document.getElementById("settings-geofence-lat").value = settings.geoFenceLat;
-  document.getElementById("settings-geofence-lng").value = settings.geoFenceLng;
-  document.getElementById("settings-geofence-radius").value = settings.geoFenceRadius;
+  renderHubSettingsForm();
+  const ownerBox = document.getElementById("owner-credentials-box");
+  const ownerLoginInput = document.getElementById("settings-owner-login");
+  const ownerPasswordInput = document.getElementById("settings-owner-password");
+  const geofenceBox = document.getElementById("hub-geofence-settings");
+  if (ownerBox) ownerBox.style.display = isOwner ? "grid" : "none";
+  if (geofenceBox) geofenceBox.style.display = "block";
+  if (ownerLoginInput) {
+    ownerLoginInput.value = isOwner ? settings.ownerUsername : "";
+    ownerLoginInput.disabled = !isOwner;
+  }
+  if (ownerPasswordInput) {
+    ownerPasswordInput.value = isOwner ? settings.ownerPassword : "";
+    ownerPasswordInput.disabled = !isOwner;
+  }
+  const hubSelect = document.getElementById("settings-geofence-hub");
+  if (hubSelect) {
+    hubSelect.innerHTML = getRegionalHubs()
+      .map(hub => `<option value="${hub.slug}">${hub.name}</option>`)
+      .join("");
+    hubSelect.value = getSelectedGeofenceHubSlug();
+    hubSelect.disabled = !isOwner;
+  }
+  syncGeofenceInputsFromHub(getSelectedGeofenceHub());
+  initializeHubLocationMap();
 }
 
-function saveSystemSettings() {
+async function saveSystemSettings() {
   const isOwner = adminAccessRole === "owner";
   const workdayStartVal = document.getElementById("settings-workday-start").value;
   const accumulateVal = parseInt(document.getElementById("settings-accumulate-threshold").value);
   const violatorVal = parseInt(document.getElementById("settings-violator-threshold").value);
-  const adminAccounts = ["university", "pedcollege", "medcollege"].map(org => ({
-    organization: org,
-    username: document.getElementById(`settings-admin-${org}-login`).value.trim().toLowerCase(),
-    password: document.getElementById(`settings-admin-${org}-password`).value
+  const hubs = getRegionalHubs().map(hub => ({
+    ...hub,
+    slug: hub.slug,
+    name: document.getElementById(`settings-hub-name-${hub.slug}`)?.value.trim() || hub.name,
+    city: document.getElementById(`settings-hub-city-${hub.slug}`)?.value.trim() || hub.city || ""
   }));
-  const ownerLoginVal = document.getElementById("settings-owner-login").value.trim();
-  const ownerPasswordVal = document.getElementById("settings-owner-password").value;
-  const geoFenceEnabled = document.getElementById("settings-geofence-enabled").checked;
-  const geoFenceLat = parseFloat(document.getElementById("settings-geofence-lat").value);
-  const geoFenceLng = parseFloat(document.getElementById("settings-geofence-lng").value);
-  const geoFenceRadius = parseInt(document.getElementById("settings-geofence-radius").value);
+  const adminAccounts = hubs.map(hub => ({
+    organization: hub.slug,
+    username: document.getElementById(`settings-admin-${hub.slug}-login`).value.trim().toLowerCase(),
+    password: document.getElementById(`settings-admin-${hub.slug}-password`).value
+  }));
+  const ownerLoginVal = isOwner ? document.getElementById("settings-owner-login").value.trim() : settings.ownerUsername;
+  const ownerPasswordVal = isOwner ? document.getElementById("settings-owner-password").value : settings.ownerPassword;
+  const currentHub = getSelectedGeofenceHub();
+  let geofenceValues;
+  try {
+    geofenceValues = getGeofenceFormValues();
+  } catch (err) {
+    showToast(err.message, "error");
+    return;
+  }
+  const geoFenceEnabled = geofenceValues.enabled;
+  const geoFenceLat = geofenceValues.latitude;
+  const geoFenceLng = geofenceValues.longitude;
+  const geoFenceRadius = geofenceValues.radius;
 
   const adminAccountInvalid = isOwner && adminAccounts.some(account => !account.username || !account.password);
 
@@ -2138,6 +2453,7 @@ function saveSystemSettings() {
   settings.accumulateThreshold = accumulateVal;
   settings.violatorThreshold = violatorVal;
   if (isOwner) {
+    settings.hubs = normalizeHubList(hubs);
     settings.adminAccounts = adminAccounts;
     settings.ownerUsername = ownerLoginVal;
     settings.ownerPassword = ownerPasswordVal;
@@ -2147,16 +2463,35 @@ function saveSystemSettings() {
   settings.geoFenceLat = geoFenceLat;
   settings.geoFenceLng = geoFenceLng;
   settings.geoFenceRadius = geoFenceRadius;
+  settings.hubs = normalizeHubList(settings.hubs).map(hub => {
+    return hub.slug === currentHub.slug
+      ? {
+        ...hub,
+        geofenceEnabled: geoFenceEnabled,
+        latitude: geoFenceLat,
+        longitude: geoFenceLng,
+        radius: geoFenceRadius
+      }
+      : hub;
+  });
 
-  localStorage.setItem("bolashaq_settings", JSON.stringify(settings));
+  localStorage.setItem("kzohub_settings", JSON.stringify(settings));
   showToast("Настройки успешно сохранены!", "success");
   
   // Refresh layout
   refreshEmployeeMobileView();
+  try {
+    await saveHubGeofenceToBackend(currentHub, geofenceValues);
+  } catch (err) {
+    showToast(err.message || "Geofence was saved locally, but Supabase sync failed.", "error");
+  }
 }
 
 function factoryResetData() {
   if (confirm("Вы уверены, что хотите сбросить все данные сотрудников и журналы к исходным заводским настройкам? Все изменения будут удалены!")) {
+    localStorage.removeItem("kzohub_employees");
+    localStorage.removeItem("kzohub_logs");
+    localStorage.removeItem("kzohub_settings");
     localStorage.removeItem("bolashaq_employees");
     localStorage.removeItem("bolashaq_logs");
     localStorage.removeItem("bolashaq_settings");
@@ -2209,9 +2544,9 @@ function renderOrganizationSummary(todayLogs) {
 
   container.innerHTML = "";
   const scope = getAdminScopeOrganization();
-  const orgEntries = scope ? [[scope, getOrganizationName(scope)]] : Object.entries(ORGANIZATIONS);
+  const orgEntries = scope ? [[scope, getOrganizationName(scope)]] : getOrganizationEntries();
   orgEntries.forEach(([key, label]) => {
-    const orgLogs = todayLogs.filter(l => (l.organization || "university") === key);
+    const orgLogs = todayLogs.filter(l => (l.organization || getRegionalHubs()[0].slug) === key);
     const lateCount = orgLogs.filter(l => l.status === "late").length;
     const criticalCount = orgLogs.filter(l => l.status === "critical").length;
     const activeCount = orgLogs.filter(l => !l.checkOutTime).length;
@@ -2240,9 +2575,9 @@ function renderOwnerLatenessReport(sourceLogs = logs) {
 
   container.innerHTML = "";
   const scope = getAdminScopeOrganization();
-  const orgEntries = scope ? [[scope, getOrganizationName(scope)]] : Object.entries(ORGANIZATIONS);
+  const orgEntries = scope ? [[scope, getOrganizationName(scope)]] : getOrganizationEntries();
   orgEntries.forEach(([key, label]) => {
-    const orgLogs = sourceLogs.filter(l => (l.organization || "university") === key);
+    const orgLogs = sourceLogs.filter(l => (l.organization || getRegionalHubs()[0].slug) === key);
     const regular = orgLogs.filter(l => l.status === "late").length;
     const critical = orgLogs.filter(l => l.status === "critical").length;
     const excused = orgLogs.filter(l => l.status === "excused").length;
@@ -2433,11 +2768,7 @@ function renderEmployeesList() {
           <i data-lucide="qr-code" style="width:12px; height:12px;"></i> QR-пропуск
         </button>
         
-        ${emp.role === "teacher" ? `
-          <button class="card-btn" onclick="openScheduleModal('${emp.id}')">
-            <i data-lucide="calendar" style="width:12px; height:12px;"></i> Расписание
-          </button>
-        ` : ""}
+        
         
         <button class="card-btn" onclick="openEditEmployeeModal('${emp.id}')">
           <i data-lucide="edit" style="width:12px; height:12px;"></i> Изм.
@@ -2473,8 +2804,8 @@ async function deleteEmployee(empId) {
     employees = employees.filter(e => e.id !== empId);
     logs = logs.filter(l => l.employeeId !== empId);
     
-    localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
-    localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+    localStorage.setItem("kzohub_employees", JSON.stringify(employees));
+    localStorage.setItem("kzohub_logs", JSON.stringify(logs));
     
     showToast("Сотрудник успешно удален", "success");
     
@@ -2497,17 +2828,18 @@ function isXlsxReady() {
 
 function normalizeEmployeeRole(value) {
   const text = String(value || "").trim().toLowerCase();
-  if (["staff", "admin", "администрация", "административный персонал"].includes(text)) return "staff";
-  if (["student", "студент", "обучающийся"].includes(text)) return "student";
-  return "teacher";
+  if (["manager", "менеджер"].includes(text)) return "manager";
+  if (["security", "охрана", "guard"].includes(text)) return "security";
+  if (["admin", "админ", "администрация", "административный персонал"].includes(text)) return "admin";
+  return "staff";
 }
 
 function normalizeEmployeeOrganization(value) {
   const text = String(value || "").trim().toLowerCase();
-  if (["pedcollege", "ped", "педколледж", "педагогический колледж"].includes(text)) return "pedcollege";
-  if (["medcollege", "med", "медколледж", "медицинский колледж"].includes(text)) return "medcollege";
-  if (["university", "univer", "университет"].includes(text)) return "university";
-  return currentAdminOrganization || "university";
+  const hub = getRegionalHubs().find(item =>
+    [item.slug, item.name.toLowerCase(), String(item.city || "").toLowerCase()].includes(text)
+  );
+  return hub ? hub.slug : (currentAdminOrganization || getRegionalHubs()[0].slug);
 }
 
 function normalizeExcelBoolean(value) {
@@ -2540,8 +2872,8 @@ function employeeToExcelRow(emp) {
   return {
     "ФИО": emp.name || "",
     "Роль": getRoleLabel(emp.role),
-    "Организация": getOrganizationName(emp.organization),
-    "Департамент": emp.department || "",
+    "Региональный хаб": getOrganizationName(emp.organization),
+    "Отдел / должность": emp.department || "",
     "Логин": emp.username || String(emp.id || "").toLowerCase(),
     "Пароль": emp.password || "",
     "Фото URL": emp.avatar || "",
@@ -2575,16 +2907,16 @@ function exportEmployeesToExcel() {
     ? scopedEmployees.map(employeeToExcelRow)
     : [{
         "ФИО": "Иванов Иван Иванович",
-        "Роль": "Преподаватель",
-        "Организация": currentAdminOrganization ? getOrganizationName(currentAdminOrganization) : "Университет",
-        "Департамент": "Кафедра математики",
+        "Роль": "Сотрудник",
+        "Региональный хаб": currentAdminOrganization ? getOrganizationName(currentAdminOrganization) : getRegionalHubs()[0].name,
+        "Отдел / должность": "Community manager",
         "Логин": "ivanov",
         "Пароль": "ivanov123",
         "Фото URL": "",
         "VIP": "Нет"
       }];
 
-  exportRowsToExcel(rows, "bolashaq-employees.xlsx");
+  exportRowsToExcel(rows, "kzohub-employees.xlsx");
   showToast("Excel-файл сотрудников выгружен", "success");
 }
 
@@ -2607,7 +2939,7 @@ function importEmployeesFromExcel(input) {
 
       input.value = "";
       if (result.added > 0) {
-        localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+        localStorage.setItem("kzohub_employees", JSON.stringify(employees));
         renderEmployeesList();
         renderEmployeeAuthState();
       }
@@ -2630,7 +2962,7 @@ function addEmployeesFromExcelRows(rows) {
 
   rows.forEach(row => {
     const name = getExcelValue(row, ["ФИО", "fio", "name", "employee", "сотрудник"]);
-    const department = getExcelValue(row, ["Департамент", "department", "dept", "кафедра", "отдел"]);
+    const department = getExcelValue(row, ["Отдел / должность", "Департамент", "department", "dept", "должность", "отдел"]);
     const username = getExcelValue(row, ["Логин", "username", "login"]).toLowerCase();
     const password = getExcelValue(row, ["Пароль", "password"]);
 
@@ -2640,7 +2972,7 @@ function addEmployeesFromExcelRows(rows) {
     }
 
     const role = normalizeEmployeeRole(getExcelValue(row, ["Роль", "role", "тип"]));
-    const requestedOrganization = normalizeEmployeeOrganization(getExcelValue(row, ["Организация", "organization", "org"]));
+    const requestedOrganization = normalizeEmployeeOrganization(getExcelValue(row, ["Региональный хаб", "Организация", "organization", "org", "hub"]));
     const organization = currentAdminOrganization || requestedOrganization;
 
     if (currentAdminOrganization && organization !== currentAdminOrganization) {
@@ -2673,8 +3005,9 @@ function openAddEmployeeModal() {
   document.getElementById("edit-employee-id").value = "";
   
   document.getElementById("employee-name-input").value = "";
-  document.getElementById("employee-role-input").value = "teacher";
-  document.getElementById("employee-org-input").value = currentAdminOrganization || "university";
+  renderHubOptions(document.getElementById("employee-org-input"), currentAdminOrganization || getRegionalHubs()[0].slug);
+  document.getElementById("employee-role-input").value = "staff";
+  document.getElementById("employee-org-input").value = currentAdminOrganization || getRegionalHubs()[0].slug;
   document.getElementById("employee-org-input").disabled = !!currentAdminOrganization;
   document.getElementById("employee-dept-input").value = "";
   document.getElementById("employee-avatar-input").value = "";
@@ -2698,7 +3031,8 @@ function openEditEmployeeModal(empId) {
   
   document.getElementById("employee-name-input").value = emp.name;
   document.getElementById("employee-role-input").value = emp.role;
-  document.getElementById("employee-org-input").value = emp.organization || "university";
+  renderHubOptions(document.getElementById("employee-org-input"), emp.organization || getRegionalHubs()[0].slug);
+  document.getElementById("employee-org-input").value = emp.organization || getRegionalHubs()[0].slug;
   document.getElementById("employee-org-input").disabled = !!currentAdminOrganization;
   document.getElementById("employee-dept-input").value = emp.department;
   document.getElementById("employee-avatar-input").value = emp.avatar || "";
@@ -2812,8 +3146,8 @@ async function saveEmployeeData() {
     showToast("Новый сотрудник успешно создан", "success");
   }
 
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
-  localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_logs", JSON.stringify(logs));
   
   closeEmployeeModal();
   renderEmployeesList();
@@ -2844,7 +3178,7 @@ function renderLogsList() {
     // Filter Role
     if (roleQuery !== "all" && l.role !== roleQuery) return false;
     // Filter Organization
-    if (organizationQuery !== "all" && (l.organization || "university") !== organizationQuery) return false;
+    if (organizationQuery !== "all" && (l.organization || getRegionalHubs()[0].slug) !== organizationQuery) return false;
     // Filter Status
     if (statusQuery !== "all" && l.status !== statusQuery) return false;
     // Filter Date
@@ -2931,7 +3265,7 @@ function deleteLogEntry(logId) {
 
   if (confirm("Вы действительно хотите удалить эту запись из журнала?")) {
     logs = logs.filter(l => l.id !== logId);
-    localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+    localStorage.setItem("kzohub_logs", JSON.stringify(logs));
     showToast("Запись успешно удалена", "success");
     
     renderLogsList();
@@ -2972,7 +3306,7 @@ function submitLatenessExcuse() {
     log.excuseReason = reason;
     log.excuseComment = comment;
     
-    localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+    localStorage.setItem("kzohub_logs", JSON.stringify(logs));
     showToast(`Опоздание для ${log.employeeName} успешно оправдано`, "success");
     
     closeExcuseModal();
@@ -3061,7 +3395,7 @@ function saveEditedLogTime() {
     }
   }
 
-  localStorage.setItem("bolashaq_logs", JSON.stringify(logs));
+  localStorage.setItem("kzohub_logs", JSON.stringify(logs));
   showToast("Время посещения успешно изменено", "success");
   
   closeEditLogModal();
@@ -3076,7 +3410,7 @@ function exportLogsToCSV() {
   csvContent += "Сотрудник,Организация,Роль,Дата,Время прихода,Время ухода,Отработано времени,Статус,Детали/Причина\n";
 
   getScopedLogs().forEach(l => {
-    const roleText = l.role === "teacher" ? "Преподаватель" : "Администрация";
+    const roleText = getRoleLabel(l.role);
     let statusText = "Вовремя";
     if (l.status === "late") statusText = "Опоздание";
     else if (l.status === "critical") statusText = "Критичное";
@@ -3173,7 +3507,7 @@ function deleteScheduleItem(index) {
   const emp = employees.find(e => e.id === activeScheduleEmployeeId);
   if (emp) {
     emp.schedules.splice(index, 1);
-    localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+    localStorage.setItem("kzohub_employees", JSON.stringify(employees));
     showToast("Пара удалена из расписания", "success");
     
     renderModalScheduleList();
@@ -3211,7 +3545,7 @@ function addScheduleItem() {
   };
 
   emp.schedules.push(newClass);
-  localStorage.setItem("bolashaq_employees", JSON.stringify(employees));
+  localStorage.setItem("kzohub_employees", JSON.stringify(employees));
   showToast("Новая пара успешно добавлена!", "success");
 
   document.getElementById("new-sched-subject").value = "";
@@ -3314,23 +3648,32 @@ function getCurrentPosition() {
 }
 
 async function ensureInsideGeoFence() {
-  if (!settings.geoFenceEnabled) return true;
+  const hub = getCurrentGeofenceHub();
+  const enabled = Boolean(hub.geofenceEnabled ?? settings.geoFenceEnabled);
+  lastScanLocation = null;
+  if (!enabled) return true;
 
   try {
-    showToast("Проверяем расстояние до точки входа...", "info");
+    showToast(`Проверяем расстояние до ${hub.name}...`, "info");
     const position = await getCurrentPosition();
     const distance = calculateDistanceMeters(
       position.coords.latitude,
       position.coords.longitude,
-      Number(settings.geoFenceLat),
-      Number(settings.geoFenceLng)
+      Number(hub.latitude ?? settings.geoFenceLat),
+      Number(hub.longitude ?? settings.geoFenceLng)
     );
+    const radius = Number(hub.radius ?? settings.geoFenceRadius);
+    lastScanLocation = {
+      latitude: position.coords.latitude,
+      longitude: position.coords.longitude,
+      distance
+    };
 
-    if (distance <= Number(settings.geoFenceRadius)) {
+    if (distance <= radius) {
       return true;
     }
 
-    showToast(`Сканирование доступно только в радиусе ${settings.geoFenceRadius} м от точки входа. Сейчас: ${Math.round(distance)} м.`, "error");
+    showToast(`Сканирование доступно только в радиусе ${radius} м от ${hub.name}. Сейчас: ${Math.round(distance)} м.`, "error");
     playSound("error");
     return false;
   } catch (err) {

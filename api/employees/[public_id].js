@@ -4,7 +4,7 @@ const { mapEmployee } = require("../_lib/mappers");
 async function loadEmployee(publicId) {
   return supabase
     .from("employees")
-    .select("*, schedules(*)")
+    .select("*")
     .eq("public_id", publicId)
     .maybeSingle();
 }
@@ -31,7 +31,6 @@ module.exports = async function handler(req, res) {
         role: body.role || existing.data.role,
         organization: body.organization || existing.data.organization,
         department: String(body.department ?? existing.data.department ?? "").trim(),
-        student_group: String(body.studentGroup ?? body.student_group ?? existing.data.student_group ?? "").trim(),
         username,
         password,
         avatar: String(body.avatar ?? existing.data.avatar ?? "").trim(),
@@ -39,7 +38,7 @@ module.exports = async function handler(req, res) {
         updated_at: new Date().toISOString()
       })
       .eq("id", existing.data.id)
-      .select("*, schedules(*)")
+      .select("*")
       .single();
 
     if (updateResult.error) return handleError(res, updateResult.error, "Failed to update employee.");

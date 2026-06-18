@@ -3,19 +3,20 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BolashaqQR - Админ-панель</title>
+  <title>KzoHubQR - Региональный хаб Кызылорды</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css">
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
 </head>
 <body>
   <header class="global-header">
     <div class="brand">
       <i data-lucide="qr-code"></i>
-      <span>BolashaqQR</span>
+      <span>KzoHubQR</span>
     </div>
     <div class="mode-selector">
       <a class="mode-btn active" id="btn-mode-terminal" href="/terminal">
@@ -28,7 +29,7 @@
         <i data-lucide="shield-check"></i> Панель администратора
       </a>
       <a class="mode-btn" id="btn-mode-owner" href="/owner">
-        <i data-lucide="bar-chart-3"></i> Владелец
+        <i data-lucide="bar-chart-3"></i> Супер-админ
       </a>
     </div>
   </header>
@@ -71,7 +72,7 @@
       </div>
       <div style="font-size: 0.9rem; color: var(--text-secondary); text-align: center;">
         <p><strong>QR-код входа:</strong> общий код терминала.</p>
-        <p style="margin-top: 4px; font-size: 0.8rem; color: var(--text-muted);">ID терминала: BOLASHAQ-MAIN-GATE-01</p>
+        <p style="margin-top: 4px; font-size: 0.8rem; color: var(--text-muted);">ID общего QR: KZOHUB-COMMON-GATE</p>
       </div>
       <button class="terminal-scan-btn" onclick="openTerminalScanner()" hidden>
         <i data-lucide="scan-line"></i> Сканировать QR сотрудника
@@ -148,11 +149,11 @@
             </button>
             <button class="employee-tab-btn" id="employee-tab-btn-schedule" onclick="switchEmployeeTab('schedule')">
               <i data-lucide="calendar-days"></i>
-              <span>Расписание</span>
+              <span>График</span>
             </button>
             <button class="employee-tab-btn" id="employee-tab-btn-duty" onclick="switchEmployeeTab('duty')">
               <i data-lucide="clipboard-check"></i>
-              <span>Дежурство</span>
+              <span>Хаб</span>
             </button>
             <button class="employee-tab-btn" id="employee-tab-btn-attendance" onclick="switchEmployeeTab('attendance')">
               <i data-lucide="list-checks"></i>
@@ -412,14 +413,14 @@
               <input type="text" id="filter-search-name" placeholder="Поиск по ФИО..." oninput="applyLogsFilters()">
               <select id="filter-role" onchange="applyLogsFilters()">
                 <option value="all">Все роли</option>
-                <option value="teacher">Преподаватель</option>
-                <option value="staff">Администрация</option>
+                <option value="staff">Сотрудник</option>
+                <option value="manager">Менеджер</option>
+                <option value="security">Охрана</option>
+                <option value="admin">Администрация</option>
               </select>
               <select id="filter-organization" onchange="applyLogsFilters()">
-                <option value="all">Все организации</option>
-                <option value="university">Университет</option>
-                <option value="pedcollege">Педколледж</option>
-                <option value="medcollege">Медколледж</option>
+                <option value="all">Все хабы</option>
+                <option value="kyzylorda">Kyzylorda Hub</option>
               </select>
               <select id="filter-status" onchange="applyLogsFilters()">
                 <option value="all">Все статусы</option>
@@ -454,7 +455,7 @@
 
         <div class="admin-tab-content" id="admin-tab-settings">
           <div class="admin-tab-header">
-            <h2 class="admin-tab-title">Настройки системы посещаемости</h2>
+            <h2 class="admin-tab-title">Настройки Kyzylorda Hub</h2>
           </div>
           <div class="settings-box">
             <div class="form-group">
@@ -473,12 +474,12 @@
               <div class="settings-subtitle">Аккаунты администраторов организаций</div>
               <div class="employee-account-grid">
                 <div class="form-group">
-                  <label for="settings-admin-university-login">Логин админа университета:</label>
-                  <input type="text" id="settings-admin-university-login" value="univer">
+                  <label for="settings-admin-university-login">Логин директора хаба:</label>
+                  <input type="text" id="settings-admin-university-login" value="kyzylorda-director">
                 </div>
                 <div class="form-group">
-                  <label for="settings-admin-university-password">Пароль админа университета:</label>
-                  <input type="text" id="settings-admin-university-password" value="univer1">
+                  <label for="settings-admin-university-password">Пароль директора хаба:</label>
+                  <input type="text" id="settings-admin-university-password" value="kyzylorda123">
                 </div>
               </div>
               <div class="employee-account-grid">
@@ -502,34 +503,45 @@
                 </div>
               </div>
             </div>
-            <div class="employee-account-grid owner-credentials-box">
+            <div class="employee-account-grid owner-credentials-box" id="owner-credentials-box">
               <div class="form-group">
-                <label for="settings-owner-login">Логин владельца:</label>
-                <input type="text" id="settings-owner-login" value="owner">
+                <label for="settings-owner-login">Логин супер-админа:</label>
+                <input type="text" id="settings-owner-login" value="superadmin">
               </div>
               <div class="form-group">
-                <label for="settings-owner-password">Пароль владельца:</label>
-                <input type="text" id="settings-owner-password" value="owner123">
+                <label for="settings-owner-password">Пароль супер-админа:</label>
+                <input type="text" id="settings-owner-password" value="superadmin123">
               </div>
             </div>
-            <div class="form-group">
-              <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                <input type="checkbox" id="settings-geofence-enabled" style="width: 16px; height: 16px; cursor: pointer;">
-                <span>Разрешать сканирование только рядом с точкой входа</span>
-              </label>
-            </div>
-            <div class="settings-geo-grid">
+            <div id="hub-geofence-settings">
               <div class="form-group">
-                <label for="settings-geofence-lat">Широта точки входа:</label>
-                <input type="number" id="settings-geofence-lat" value="44.8488" step="0.000001" min="-90" max="90">
+                <label for="settings-geofence-hub">Хаб для настройки геозоны:</label>
+                <select id="settings-geofence-hub" onchange="handleGeofenceHubChange()"></select>
               </div>
               <div class="form-group">
-                <label for="settings-geofence-lng">Долгота точки входа:</label>
-                <input type="number" id="settings-geofence-lng" value="65.4823" step="0.000001" min="-180" max="180">
+                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                  <input type="checkbox" id="settings-geofence-enabled" style="width: 16px; height: 16px; cursor: pointer;">
+                  <span>Разрешать сканирование только рядом с точкой входа</span>
+                </label>
               </div>
-              <div class="form-group">
-                <label for="settings-geofence-radius">Допустимый радиус, метров:</label>
-                <input type="number" id="settings-geofence-radius" value="150" min="10" max="5000">
+              <div class="settings-geo-grid">
+                <div class="form-group">
+                  <label for="settings-geofence-lat">Широта точки входа:</label>
+                  <input type="number" id="settings-geofence-lat" value="44.8488" step="0.000001" min="-90" max="90" oninput="updateHubLocationRadius()">
+                </div>
+                <div class="form-group">
+                  <label for="settings-geofence-lng">Долгота точки входа:</label>
+                  <input type="number" id="settings-geofence-lng" value="65.4823" step="0.000001" min="-180" max="180" oninput="updateHubLocationRadius()">
+                </div>
+                <div class="form-group">
+                  <label for="settings-geofence-radius">Допустимый радиус, метров:</label>
+                  <input type="number" id="settings-geofence-radius" value="150" min="10" max="5000" oninput="updateHubLocationRadius()">
+                </div>
+              </div>
+              <div id="hubLocationMap" class="hub-location-map"></div>
+              <div class="hub-location-actions">
+                <button class="btn-secondary" type="button" onclick="useCurrentHubLocation()">Взять мое текущее местоположение</button>
+                <button class="action-btn" type="button" onclick="saveHubGeofenceOnly()">Сохранить местоположение</button>
               </div>
             </div>
             <div style="display: flex; gap: 12px; margin-top: 10px;">
@@ -550,24 +562,6 @@
       </div>
       <div class="modal-body">
         <input type="hidden" id="edit-employee-id">
-        <div class="employee-excel-tools">
-          <div>
-            <strong>Excel для сотрудников</strong>
-            <span>Скачайте пример, заполните строки и загрузите файл обратно.</span>
-          </div>
-          <div class="employee-excel-actions">
-            <a class="btn-secondary excel-link-btn" href="employee-template.xlsx" download>
-              <i data-lucide="file-spreadsheet"></i> Скачать пример
-            </a>
-            <button type="button" class="btn-secondary" onclick="exportEmployeesToExcel()">
-              <i data-lucide="download"></i> Экспорт сотрудников
-            </button>
-            <label class="action-btn excel-upload-btn" for="employee-excel-input">
-              <i data-lucide="upload"></i> Загрузить Excel
-            </label>
-            <input type="file" id="employee-excel-input" accept=".xlsx,.xls" onchange="importEmployeesFromExcel(this)">
-          </div>
-        </div>
         <div class="form-group">
           <label for="employee-name-input">ФИО сотрудника:</label>
           <input type="text" id="employee-name-input" placeholder="Иванов Иван Иванович" required>
@@ -575,21 +569,21 @@
         <div class="form-group">
           <label for="employee-role-input">Роль / тип сотрудника:</label>
           <select id="employee-role-input" onchange="onModalRoleChange()">
-            <option value="teacher">Преподаватель</option>
-            <option value="staff">Административный персонал</option>
+            <option value="staff">Сотрудник</option>
+            <option value="manager">Менеджер</option>
+            <option value="security">Охрана</option>
+            <option value="admin">Администрация</option>
           </select>
         </div>
         <div class="form-group">
-          <label for="employee-org-input">Организация:</label>
+          <label for="employee-org-input">Региональный хаб:</label>
           <select id="employee-org-input">
-            <option value="university">Университет</option>
-            <option value="pedcollege">Педколледж</option>
-            <option value="medcollege">Медколледж</option>
+            <option value="kyzylorda">Kyzylorda Hub</option>
           </select>
         </div>
         <div class="form-group">
-          <label for="employee-dept-input">Департамент / кафедра:</label>
-          <input type="text" id="employee-dept-input" placeholder="Кафедра / отдел">
+          <label for="employee-dept-input">Отдел / должность:</label>
+          <input type="text" id="employee-dept-input" placeholder="Community manager / Operations">
         </div>
         <div class="employee-account-grid">
           <div class="form-group">

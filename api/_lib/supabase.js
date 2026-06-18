@@ -37,11 +37,11 @@ function getJsonBody(req) {
 }
 
 function isAdminRequest(req) {
-  const required = process.env.BOLASHAQ_REQUIRE_ADMIN_API_KEY === "1";
+  const required = process.env.KZOHUB_REQUIRE_ADMIN_API_KEY === "1" || process.env.BOLASHAQ_REQUIRE_ADMIN_API_KEY === "1";
   if (!required) return true;
 
-  const expected = process.env.BOLASHAQ_ADMIN_API_KEY || "";
-  const provided = req.headers["x-bolashaq-admin-key"] || "";
+  const expected = process.env.KZOHUB_ADMIN_API_KEY || process.env.BOLASHAQ_ADMIN_API_KEY || "";
+  const provided = req.headers["x-kzohub-admin-key"] || req.headers["x-bolashaq-admin-key"] || "";
   return Boolean(expected && provided === expected);
 }
 

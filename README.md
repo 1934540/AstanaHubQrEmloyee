@@ -1,8 +1,16 @@
-# BolashaqQR
+# KzoHubQR
 
-BolashaqQR - QR attendance system for an educational organization. The project is now a static frontend plus Node.js Vercel Functions API. The only production database is Supabase.
+KzoHubQR is a QR attendance system for Kyzylorda Hub.
 
-There is no Django backend and no Django migrations. Tables are created manually in Supabase SQL Editor using the SQL files in `supabase/`.
+The app is a static frontend plus Node.js Vercel Functions API. The production database is Supabase.
+
+## Roles
+
+- Super admin: head office account. Adds hubs and director accounts.
+- Hub director: local admin account scoped to Kyzylorda Hub. Adds and manages employees for that hub.
+- Employee: scans the common QR to check in and check out.
+
+The QR code is common. Location binding is handled by the hub settings: each hub stores its own coordinates and allowed radius, and scans are checked against those coordinates.
 
 ## Stack
 
@@ -10,32 +18,6 @@ There is no Django backend and no Django migrations. Tables are created manually
 - API: Node.js Vercel Functions in `api/`
 - Database: Supabase tables in the public schema
 - Deployment: Vercel
-
-## Project Structure
-
-```text
-BolashaqQR/
-├── api/                    # Node.js API routes for Vercel Functions
-│   ├── _lib/               # Supabase client, mappers, attendance logic
-│   ├── attendance/scan.js
-│   ├── auth/employee.js
-│   ├── employees/
-│   ├── gate-qr.js
-│   ├── health.js
-│   └── logs/
-├── supabase/
-│   ├── schema.sql          # Create tables manually in Supabase
-│   └── seed_demo.sql       # Optional demo data
-├── index.html
-├── terminal.html
-├── employee.html
-├── admin.html
-├── owner.html
-├── app.js
-├── style.css
-├── vercel.json
-└── package.json
-```
 
 ## Supabase Setup
 
@@ -46,48 +28,42 @@ Open Supabase SQL Editor and run:
 
 The Node API expects these tables:
 
+- `hubs`
 - `users`
 - `employees`
-- `schedules`
 - `attendance_logs`
 - `gate_qrs`
 
-`users` stores login accounts and roles. `employees` stores employee profiles. Employee accounts link to profiles through `users.employee_id`.
-
-For the current demo backend, keep RLS disabled on these tables or add your own policies that allow the publishable key to read/write the needed rows.
+There are no lessons, students, or schedules in the current model.
 
 ## Environment Variables
 
 Set these in Vercel Project Settings -> Environment Variables:
 
 ```text
-SUPABASE_URL=https://pjjcsagviayhioqajzhv.supabase.co
-SUPABASE_PUBLISHABLE_KEY=sb_publishable_Pme5rr6mOQWArrrgHT5ovQ_W46DaBLC
+SUPABASE_URL=...
+SUPABASE_PUBLISHABLE_KEY=...
 ```
 
 Optional admin API protection:
 
 ```text
-BOLASHAQ_REQUIRE_ADMIN_API_KEY=1
-BOLASHAQ_ADMIN_API_KEY=change-this-key
+KZOHUB_REQUIRE_ADMIN_API_KEY=1
+KZOHUB_ADMIN_API_KEY=change-this-key
 ```
 
 If admin API protection is enabled, set the same key in the browser:
 
 ```js
-localStorage.setItem("bolashaq_admin_api_key", "change-this-key");
+localStorage.setItem("kzohub_admin_api_key", "change-this-key");
 ```
 
-Organization admins are scoped by design:
+## Demo Accounts
 
-- `univer` sees university employees
-- `ped` sees pedagogical college employees
-- `med` sees medical college employees
-- `owner` sees all organizations
+- Super admin: `superadmin` / `superadmin123`
+- Kyzylorda director: `kyzylorda-director` / `kyzylorda123`
 
 ## API
-
-The frontend uses these endpoints:
 
 - `GET /api/health`
 - `GET /api/users`
@@ -100,14 +76,6 @@ The frontend uses these endpoints:
 
 ## Local Development
 
-Static-only frontend:
-
-```powershell
-npm run dev
-```
-
-Frontend plus Vercel API functions:
-
 ```powershell
 npm install
 npm run dev:vercel
@@ -118,14 +86,3 @@ Then open:
 ```text
 http://localhost:5173
 ```
-
-## Vercel URLs
-
-Clean URLs are configured:
-
-- `/terminal`
-- `/employee`
-- `/admin`
-- `/owner`
-
-Old `.html` links redirect to clean URLs.

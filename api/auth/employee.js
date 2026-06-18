@@ -26,7 +26,7 @@ module.exports = async function handler(req, res) {
 
   const employeeResult = await supabase
     .from("employees")
-    .select("*, schedules(*)")
+    .select("*")
     .eq("id", userResult.data.employee_id)
     .eq("is_active", true)
     .maybeSingle();

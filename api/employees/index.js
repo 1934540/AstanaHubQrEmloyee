@@ -7,7 +7,7 @@ module.exports = async function handler(req, res) {
   if (req.method === "GET") {
     const { data, error } = await supabase
       .from("employees")
-      .select("*, schedules(*)")
+      .select("*")
       .eq("is_active", true)
       .order("name", { ascending: true });
 
@@ -31,9 +31,8 @@ module.exports = async function handler(req, res) {
         public_id: publicId,
         name: String(body.name || "").trim(),
         role: body.role || "staff",
-        organization: body.organization || "university",
+        organization: body.organization || "kyzylorda",
         department: String(body.department || "").trim(),
-        student_group: String(body.studentGroup || body.student_group || "").trim(),
         username,
         password,
         password_hash: "",
@@ -41,7 +40,7 @@ module.exports = async function handler(req, res) {
         is_vip: Boolean(body.isVip || body.is_vip),
         is_active: true
       })
-      .select("*, schedules(*)")
+      .select("*")
       .single();
 
     if (employeeInsert.error) return handleError(res, employeeInsert.error, "Failed to create employee.");

@@ -9,9 +9,9 @@ Create tables manually in Supabase SQL Editor:
 
 | App function | Supabase table |
 | --- | --- |
+| Kyzylorda Hub | `hubs` |
 | Login accounts and roles | `users` |
 | Employee profiles | `employees` |
-| Teacher/student schedules | `schedules` |
 | Gate QR codes | `gate_qrs` |
 | Check-in/check-out journal | `attendance_logs` |
 
@@ -20,7 +20,7 @@ Create tables manually in Supabase SQL Editor:
 `users` is the app-level users table. It is separate from Supabase Auth's internal `auth.users`.
 
 - Employee account: `users.role = 'employee'` and `users.employee_id` links to `employees.id`.
-- Organization admin: `users.role = 'admin'` and `users.organization` scopes the admin.
-- Owner account: `users.role = 'owner'`.
+- Hub director account: `users.role = 'hub_admin'` and `users.hub_id` / `users.organization` scopes the director.
+- Super admin account: `users.role = 'super_admin'`.
 
-The current frontend still has local UI logic for admin/owner login, but the database table is ready and the Node API exposes `GET /api/users` for admin-protected inspection.
+The current frontend keeps local admin login settings for speed of the first rollout. The database schema is ready for server-side hub scoping.

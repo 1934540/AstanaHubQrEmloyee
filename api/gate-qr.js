@@ -6,6 +6,7 @@ module.exports = async function handler(req, res) {
   const { data, error } = await supabase
     .from("gate_qrs")
     .select("*")
+    .eq("code", "KZOHUB-COMMON-GATE")
     .eq("is_active", true)
     .order("title", { ascending: true })
     .limit(1)
@@ -13,7 +14,7 @@ module.exports = async function handler(req, res) {
 
   if (error) return handleError(res, error, "Failed to load gate QR.");
   return sendJson(res, 200, {
-    code: data?.code || "BOLASHAQ-MAIN-GATE-01",
-    title: data?.title || "Main gate"
+    code: data?.code || "KZOHUB-COMMON-GATE",
+    title: data?.title || "Common entrance QR"
   });
 };
